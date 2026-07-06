@@ -1,0 +1,74 @@
+name: Build APK
+
+# Builds an installable Android APK in the cloud and uploads it as an artifact.
+# Trigger: every push to main, or run manually from the Actions tab.
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+
+      # Generate the android/ios platform scaffolding around the existing
+      # lib/ and pubspec.yaml (flutter create skips files that already exist).
+      - name: Generate platform files
+        run: flutter create --project-name bass8d --org com.bass8d --platforms=android .
+
+      # ffmpeg_kit_flutter_new needs minSdk 24. Patch whichever gradle file exists.
+      - name: Force minSdk 24
+        run: |
+          for f in android/app/build.gradle android/app/build.gradle.kts; do
+            if [ -f "$f" ]; then
+              sed -i 's/flutter\.minSdkVersion/24/g' "$f"
+              sed -i 's/minSdkVersion 1[0-9]/minSdkVersion 24/g' "$f"
+            fi
+          done
+
+      # Inject the audio permissions into the generated manifest.
+      - name: Add audio permissions
+        run: |
+          python3 - <<'PY'
+          path = "android/app/src/main/AndroidManifest.xml"
+          perms = (
+            '    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />\n'
+            '    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />\n'
+          )
+          s = open(path).read()
+          if "READ_MEDIA_AUDIO" not in s:
+              s = s.replace("<manifest", perms.join(["<manifest", ""]), 0)  # no-op guard
+              idx = s.find(">", s.find("<manifest")) + 1
+              s = s[:idx] + "\n" + perms + s[idx:]
+              open(path, "w").write(s)
+              print("Permissions added.")
+          else:
+              print("Permissions already present.")
+          PY
+
+      - name: Get dependencies
+        run: flutter pub get
+
+      - name: Build release APK
+        run: flutter build apk --release
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: bass8d-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
